@@ -1,4 +1,4 @@
-# Natural Language Toolkit: ALINE
+    `# Natural Language Toolkit: ALINE
 #
 # Copyright (C) 2001-2025 NLTK Project
 # Author: Greg Kondrak <gkondrak@ualberta.ca>
@@ -1332,6 +1332,14 @@ def align(str1, str2, epsilon=0):
         raise ImportError("You need numpy in order to use the align function")
 
     assert 0.0 <= epsilon <= 1.0, "Epsilon must be between 0.0 and 1.0."
+
+    # Validate input segments
+    for char in str1 + str2:
+        if char != "-" and char not in feature_matrix:
+            raise ValueError(
+                f"Invalid phonetic segment '{char}' in input. Must be in feature_matrix."
+            )
+    
     m = len(str1)
     n = len(str2)
     # This includes Kondrak's initialization of row 0 and column 0 to all 0s.
@@ -1446,23 +1454,54 @@ def sigma_exp(p, q):
 
     (Kondrak 2002: 54)
     """
-    q1 = q[0]
-    q2 = q[1]
+    if len(q) != 2:
+        raise ValueError("sigma_exp expects q of length 2 for expansion")
+    q1, q2 = q[0], q[1]
     return C_exp - delta(p, q1) - delta(p, q2) - V(p) - max(V(q1), V(q2))
 
 
-def delta(p, q):
+def delta(p, q, unknown_penalty=45.0):
     """
     Return weighted sum of difference between P and Q.
 
     (Kondrak 2002: 54)
+    This version adds robustness for multi-character phonetic segments
+    and gracefully handles unknown symbols.
+    
+    :param p: First phonetic segment (str)
+    :param q: Second phonetic segment (str)
+    :param unknown_penalty: Penalty for unknown segments (default: abs(C_sub - C_skip))
+    :return: Weighted difference score
+    :raises ValueError: For empty inputs
     """
+    if not p or not q:
+        raise ValueError("delta requires non-empty phonetic segments")
+
+    # Handle multi-character segments iteratively (average pairwise differences)
+    p_segments = list(p) if len(p) > 1 else [p]
+    q_segments = list(q) if len(q) > 1 else [q]
+    
+    total = 0.0
+    count = 0
+    for x in p_segments:
+        for y in q_segments:
+            total += _single_delta(x, y, unknown_penalty)
+            count += 1
+    return total / count if count > 0 else 0.0
+
+
+def _single_delta(p, q, unknown_penalty):
+    """Helper for single-char delta computation."""
+    # If either segment not found, return penalty
+    if p not in feature_matrix or q not in feature_matrix:
+        return unknown_penalty
+
     features = R(p, q)
-    total = 0
     if np is not None:
         return np.dot(
             [diff(p, q, f) for f in features], [salience[f] for f in features]
         )
+    total = 0.0
     for f in features:
         total += diff(p, q, f) * salience[f]
     return total
@@ -1473,9 +1512,23 @@ def diff(p, q, f):
     Returns difference between phonetic segments P and Q for feature F.
 
     (Kondrak 2002: 52, 54)
+    Modified to safely handle missing features.
     """
-    p_features, q_features = feature_matrix[p], feature_matrix[q]
-    return abs(similarity_matrix[p_features[f]] - similarity_matrix[q_features[f]])
+    # Gracefully handle unknown characters
+    if p not in feature_matrix or q not in feature_matrix:
+        return 1.0  # maximal difference for unknowns
+
+    p_features = feature_matrix[p]
+    q_features = feature_matrix[q]
+
+    # If a feature key is missing, return max difference
+    if f not in p_features or f not in q_features:
+        return 1.0
+
+    try:
+        return abs(similarity_matrix[p_features[f]] - similarity_matrix[q_features[f]])
+    except KeyError:
+        return 1.0
 
 
 def R(p, q):
